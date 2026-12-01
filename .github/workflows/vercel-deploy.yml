@@ -1,0 +1,80 @@
+# Builds the site on GitHub Actions and uploads the finished output to Vercel
+# (vercel deploy --prebuilt), so Vercel spends no build minutes.
+# Vercel's own Git builds are off ("git.deploymentEnabled": false in vercel.json).
+#
+# Needs one repo secret: VERCEL_TOKEN (vercel.com/account/settings/tokens,
+# scope: the cookerprojects team). The org and project ids below are not secret.
+#
+# Production: every push to main.
+# Preview: Actions tab > "Deploy to Vercel" > Run workflow > pick a branch.
+# Previews are manual so pull requests don't use up the monthly Actions minutes.
+name: Deploy to Vercel
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Where to deploy
+        type: choice
+        options: [preview, production]
+        default: preview
+
+concurrency:
+  group: vercel-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  VERCEL_ORG_ID: team_SZvEiUP1BMQoRJZnhqxnwK7A
+  VERCEL_PROJECT_ID: prj_hR0jIAP1G6GmA8SkHiVFih2HFxuB # Vercel project "orchard-vault"
+  VERCEL_TELEMETRY_DISABLED: "1"
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check VERCEL_TOKEN
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Add the VERCEL_TOKEN repo secret (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+
+      - name: Pick target
+        id: t
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ inputs.target }}" = "production" ]; then
+            echo "env=production" >> "$GITHUB_OUTPUT"; echo "prod=--prod" >> "$GITHUB_OUTPUT"
+          else
+            echo "env=preview" >> "$GITHUB_OUTPUT"; echo "prod=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Vercel CLI
+        run: npm i -g vercel@latest
+
+      - name: Pull project settings and env
+        run: vercel pull --yes --environment=${{ steps.t.outputs.env }} --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Build
+        run: vercel build ${{ steps.t.outputs.prod }} --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy prebuilt output
+        run: |
+          url=$(vercel deploy --prebuilt ${{ steps.t.outputs.prod }} --token="${{ secrets.VERCEL_TOKEN }}")
+          echo "Deployed: $url"
+          echo "### Deployed to ${{ steps.t.outputs.env }}: $url" >> "$GITHUB_STEP_SUMMARY"
